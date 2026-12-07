@@ -5,7 +5,7 @@ import os, httpx
 mcp = MCPServer("notes")
 OPENROUTER_API_KEY = "sk-or-v1-YOUR_OPENROUTER_API_KEY_HERE"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
-MODEL = "~recursive/flint-latest:free"
+MODEL = "nvidia/nemotron-3.5-lightning:free"
 
 def _project_root() -> Path:
     current = Path(__file__).resolve().parent
@@ -52,12 +52,7 @@ def _generate_summary(content: str) -> str:
                 "role": "system",
                 "content": (
                     "You are a note summarization assistant. "
-                    "Summarize notes using these headings:\n"
-                    "1. Overview\n"
-                    "2. Key Points\n"
-                    "3. Important Details\n"
-                    "4. Conclusion\n"
-                    "Keep the summary clear, concise, and informative."
+                    "You should summerize the text to a shorter version of it, You should not make the text longer but make it a better format, You should make it shorter but not by making it complex\n"
                 ),
             },
             {
