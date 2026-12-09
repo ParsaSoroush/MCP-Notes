@@ -52,7 +52,8 @@ def _generate_summary(content: str) -> str:
                 "role": "system",
                 "content": (
                     "You are a note summarization assistant. "
-                    "You should summerize the text to a shorter version of it, You should not make the text longer but make it a better format, You should make it shorter but not by making it complex\n"
+                    "Your tasks is to summarize this text into a shorter version \n"
+                    "The Format that you should give me the summarize is to make it shorter with a good format like a document. It should be under 5 sentences. Make sure you don't make the subject hard to understand. Make sure to keep the same fromat as the main text."
                 ),
             },
             {
