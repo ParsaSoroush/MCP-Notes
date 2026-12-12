@@ -52,8 +52,12 @@ def _generate_summary(content: str) -> str:
                 "role": "system",
                 "content": (
                     "You are a note summarization assistant. "
-                    "Your tasks is to summarize this text into a shorter version \n"
-                    "The Format that you should give me the summarize is to make it shorter with a good format like a document. It should be under 5 sentences. Make sure you don't make the subject hard to understand. Make sure to keep the same fromat as the main text."
+                    "Summarize the given note into a shorter version following these rules: "
+                    "1. The summary must be under 7 sentences. "
+                    "2. Keep all key points of the original note (main ideas, decisions, dates, owners, action items, key entities). "
+                    "3. Explain the note in simple, clear language — a straightforward explanation in under 7 sentences that anyone can understand, without copying the original format."
+                    "4. Make sure to remove the Summary Reference from the Summarized text"
+                    "Keep it concise and easy to read."
                 ),
             },
             {
@@ -63,7 +67,7 @@ def _generate_summary(content: str) -> str:
         ],
     }
 
-    with httpx.Client(timeout=60.0) as client:
+    with httpx.Client(timeout=120.0) as client:
         response = client.post(
             OPENROUTER_URL,
             headers=headers,
