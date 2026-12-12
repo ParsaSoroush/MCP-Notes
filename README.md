@@ -1,0 +1,183 @@
+# 📝 MCP Note-Taking
+
+> An **MCP (Model Context Protocol)** server for creating, listing, and AI-summarizing notes — powered by [OpenRouter](https://openrouter.ai) + Nemotron.
+
+---
+
+## 🚀 About
+
+This project is a lightweight **MCP server** that lets AI assistants interact with your personal notes. You can **add new notes**, **list all saved notes**, and **summarize any existing note** using AI — all through the standardized Model Context Protocol.
+
+It also includes an **evaluation script** that scores AI-generated summaries on 4 quality criteria (length, key-point retention, simplicity, and reference removal) using an LLM-as-a-Judge approach.
+
+---
+
+## 📁 Project Structure
+
+```
+mcp-note-taking/
+├── README.md                      # This file
+├── pyproject.toml                 # Project config & dependencies (uv)
+├── uv.lock                        # Locked dependencies
+├── .gitignore                     # Git ignore rules
+├── .python-version                # Python version pin
+├── evaluate_summary.py            # 🧪 Summary evaluation script (LLM-as-Judge)
+├── src/
+│   └── mcp_note_taking/
+│       ├── __init__.py            # Package entry point
+│       └── mcp_server.py          # 🖥️ MCP server with add_note, list_notes, summarize_note
+└── notes/                         # 🗂️ Your notes live here (.md files)
+    ├── MCP-Explained.md
+    ├── Prompt-Engineering.md
+    ├── Weekly-Engineering-Sync-01.md
+    └── ...
+```
+
+---
+
+## ✨ Features
+
+| Feature | Description |
+|---------|-------------|
+| 📝 **Add Note** | Create a new markdown note with a title and content |
+| 📋 **List Notes** | View all saved notes in your notes directory |
+| 🤖 **Summarize Note** | Generate an AI summary of any existing note via OpenRouter |
+| 🧪 **Evaluate Summary** | Score summaries on 4 criteria using LLM-as-a-Judge |
+| 📂 **Markdown Storage** | All notes stored as simple `.md` files in `notes/` |
+
+---
+
+## 🛠️ Installation
+
+### 1️⃣ Clone the repo
+
+```bash
+git clone https://github.com/your-username/mcp-note-taking.git
+cd mcp-note-taking
+```
+
+### 2️⃣ Install dependencies
+
+This project uses [**uv**](https://github.com/astral-sh/uv) — a fast Python package installer and resolver.
+
+```bash
+uv sync
+```
+
+Or with pip:
+
+```bash
+pip install -e .
+```
+
+### 3️⃣ Set up your OpenRouter API key
+
+The summarization features use [OpenRouter](https://openrouter.ai) with the Nemotron model. An API key is already embedded in the source, but for production use you should set your own:
+
+```bash
+export OPENROUTER_API_KEY="sk-or-v1-your-key-here"
+```
+
+---
+
+## ▶️ Usage
+
+### Run the MCP server
+
+```bash
+uv run mcp-note-taking
+# or
+python -m mcp_note_taking.mcp_server
+```
+
+The server runs over **stdio** transport, ready to be connected by any MCP-compatible client (e.g., Claude Desktop, Cursor, etc.).
+
+### Example: Claude Desktop config (`claude_desktop_config.json`)
+
+```json
+{
+  "mcpServers": {
+    "mcp-note-taking": {
+      "command": "uv",
+      "args": ["run", "mcp-note-taking"],
+      "cwd": "/path/to/mcp-note-taking"
+    }
+  }
+}
+```
+
+### Available MCP Tools
+
+| Tool | What it does |
+|------|-------------|
+| `add_note` | Creates a new note. Args: `title` (string), `content` (string) |
+| `list_notes` | Lists all saved notes. No arguments |
+| `summarize_note` | Summarizes a note. Args: `filename` (string, e.g. `"My Note.md"`) |
+
+---
+
+## 🧪 Evaluate a Summary
+
+The `evaluate_summary.py` script checks a summary against 4 criteria:
+
+1. 📏 **Under 7 sentences** — programmatic PASS/FAIL check
+2. 🔑 **Key-point retention** — LLM-as-Judge, scored 1–5
+3. 💬 **Simple explanation** — LLM-as-Judge, scored 1–5
+4. 🧹 **Remove Summary Reference** — LLM-as-Judge, scored 1–5
+
+### Run it
+
+```bash
+# Generate a summary via AI and evaluate it
+python evaluate_summary.py notes/Some-Note.md
+
+# Evaluate an existing summary file
+python evaluate_summary.py notes/Some-Note.md summary.txt
+```
+
+---
+
+## 📦 Tech Stack
+
+| Layer | Tech |
+|-------|------|
+| Language | 🐍 Python 3.12+ |
+| Protocol | 📡 [Model Context Protocol (MCP)](https://modelcontextprotocol.io) |
+| HTTP client | ⚡ [httpx](https://www.python-httpx.org) |
+| AI inference | 🌐 [OpenRouter](https://openrouter.ai) (Nemotron-3.5-Lightning) |
+| Packaging | 📦 [uv](https://github.com/astral-sh/uv) / [uv_build](https://github.com/astral-sh/uv-build) |
+| Storage | 🗂️ Markdown files (`.md`) |
+
+---
+
+## 🤝 Contributing
+
+Contributions are welcome! Here's how to get started:
+
+1. 🍴 Fork the repository
+2. 🌿 Create a feature branch: `git checkout -b feature/your-feature`
+3. ✨ Make your changes
+4. ✅ Test thoroughly
+5. 📤 Open a Pull Request
+
+---
+
+## 📄 License
+
+This project is open-source. Feel free to use, modify, and distribute it.
+
+---
+
+## 🙌 Acknowledgements
+
+- [Model Context Protocol](https://modelcontextprotocol.io) — for the standard that makes this possible
+- [OpenRouter](https://openrouter.ai) — for LLM inference access
+- [Nemotron-3.5-Lightning](https://build.nvidia.com) — the model powering summarization and evaluation
+
+---
+
+<div align="center">
+
+**Built with ❤️ and ☕ by [Parsa Soroush](mailto:parsakingkp@gmail.com)**
+
+</div>
