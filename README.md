@@ -1,12 +1,12 @@
 # 📝 MCP Note-Taking
 
-> An **MCP (Model Context Protocol)** server for creating, listing, and AI-summarizing notes — powered by [OpenRouter](https://openrouter.ai) + Nemotron.
+> An **MCP (Model Context Protocol)** server for creating, listing, searching, and AI-summarizing notes — powered by [OpenRouter](https://openrouter.ai) + Nemotron.
 
 ---
 
 ## 🚀 About
 
-This project is a lightweight **MCP server** that lets AI assistants interact with your personal notes. You can **add new notes**, **list all saved notes**, and **summarize any existing note** using AI — all through the standardized Model Context Protocol.
+This project is a lightweight **MCP server** that lets AI assistants interact with your personal notes. You can **add new notes**, **list all saved notes**, **search notes by topic**, and **summarize any existing note** using AI — all through the standardized Model Context Protocol.
 
 It also includes an **evaluation script** that scores AI-generated summaries on 4 quality criteria (length, key-point retention, simplicity, and reference removal) using an LLM-as-a-Judge approach.
 
@@ -41,6 +41,7 @@ mcp-note-taking/
 |---------|-------------|
 | 📝 **Add Note** | Create a new markdown note with a title and content |
 | 📋 **List Notes** | View all saved notes in your notes directory |
+| 🔎 **Search Notes** | Find notes by topic using LangChain tool calling |
 | 🤖 **Summarize Note** | Generate an AI summary of any existing note via OpenRouter |
 | 🧪 **Evaluate Summary** | Score summaries on 4 criteria using LLM-as-a-Judge |
 | 📂 **Markdown Storage** | All notes stored as simple `.md` files in `notes/` |
@@ -78,6 +79,9 @@ The summarization features use [OpenRouter](https://openrouter.ai) with the Nemo
 export OPENROUTER_API_KEY="sk-or-v1-your-key-here"
 ```
 
+The `search_notes` tool uses this key to let the model select and call the local
+LangChain note-search tool.
+
 ---
 
 ## ▶️ Usage
@@ -112,6 +116,7 @@ The server runs over **stdio** transport, ready to be connected by any MCP-compa
 |------|-------------|
 | `add_note` | Creates a new note. Args: `title` (string), `content` (string) |
 | `list_notes` | Lists all saved notes. No arguments |
+| `search_notes` | Finds notes about a topic. Args: `topic` (string); returns matching titles and filenames |
 | `summarize_note` | Summarizes a note. Args: `filename` (string, e.g. `"My Note.md"`) |
 
 ---

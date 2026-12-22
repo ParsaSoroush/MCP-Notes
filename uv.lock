@@ -636,6 +636,7 @@ version = "0.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },
+    { name = "langchain-core" },
     { name = "langchain-openrouter" },
     { name = "mcp", extra = ["cli"] },
 ]
@@ -643,6 +644,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.29.0" },
+    { name = "langchain-core", specifier = ">=1.0" },
     { name = "langchain-openrouter", specifier = ">=0.3.1" },
     { name = "mcp", extras = ["cli"], specifier = ">=2" },
 ]
