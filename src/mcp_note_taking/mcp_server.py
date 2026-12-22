@@ -1,11 +1,28 @@
 from pathlib import Path
+
 from mcp.server import MCPServer
-import os, httpx
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openrouter import ChatOpenRouter
 
 mcp = MCPServer("notes")
 OPENROUTER_API_KEY = "sk-or-v1-YOUR_OPENROUTER_API_KEY_HERE"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning:free"
+SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
+    [
+        (
+            "system",
+            "You are a note summarization assistant. "
+            "Summarize the given note into a shorter version following these rules: "
+            "1. The summary must be under 7 sentences. "
+            "2. Keep all key points of the original note (main ideas, decisions, dates, owners, action items, key entities). "
+            "3. Explain the note in simple, clear language — a straightforward explanation in under 7 sentences that anyone can understand, without copying the original format."
+            "4. Make sure to remove the Summary Reference from the Summarized text"
+            "Keep it concise and easy to read.",
+        ),
+        ("human", "{content}"),
+    ]
+)
 
 def _project_root() -> Path:
     current = Path(__file__).resolve().parent
@@ -40,45 +57,15 @@ def _write_note(title: str, content: str) -> str:
 
 
 def _generate_summary(content: str) -> str:
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-    }
-
-    payload = {
-        "model": MODEL,
-        "messages": [
-            {
-                "role": "system",
-                "content": (
-                    "You are a note summarization assistant. "
-                    "Summarize the given note into a shorter version following these rules: "
-                    "1. The summary must be under 7 sentences. "
-                    "2. Keep all key points of the original note (main ideas, decisions, dates, owners, action items, key entities). "
-                    "3. Explain the note in simple, clear language — a straightforward explanation in under 7 sentences that anyone can understand, without copying the original format."
-                    "4. Make sure to remove the Summary Reference from the Summarized text"
-                    "Keep it concise and easy to read."
-                ),
-            },
-            {
-                "role": "user",
-                "content": content,
-            },
-        ],
-    }
-
-    with httpx.Client(timeout=120.0) as client:
-        response = client.post(
-            OPENROUTER_URL,
-            headers=headers,
-            json=payload,
-        )
-
-        response.raise_for_status()
-
-    data = response.json()
-
-    return data["choices"][0]["message"]["content"]
+    chain = SUMMARY_PROMPT | ChatOpenRouter(
+        model=MODEL,
+        api_key=OPENROUTER_API_KEY,
+        base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
+        timeout=120_000,
+        max_retries=0,
+    )
+    response = chain.invoke({"content": content})
+    return response.content
 
 @mcp.tool(description="This tool will create a new note")
 def add_note(title: str, content: str) -> str:

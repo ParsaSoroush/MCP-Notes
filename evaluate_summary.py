@@ -19,7 +19,8 @@ import re
 import sys
 from pathlib import Path
 
-import httpx
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_openrouter import ChatOpenRouter
 
 OPENROUTER_API_KEY = "sk-or-v1-YOUR_OPENROUTER_API_KEY_HERE"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
@@ -46,35 +47,41 @@ def criterion_1_length(summary: str) -> dict:
 
 def llm_judge(original: str, summary: str, criterion: str, rubric: str) -> dict:
     """Criteria 2, 3 & 4: LLM-as-Judge, scored 1-5 with reasoning."""
-    system = (
-        "You are an expert evaluation judge. Rate the summary from 1 to 5 "
-        "according to the rubric below. Respond with ONLY a JSON object: "
-        '{"score": <1-5>, "reasoning": "<brief explanation>"}. '
-        "No markdown fences, no extra text."
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            (
+                "system",
+                "You are an expert evaluation judge. Rate the summary from 1 to 5 "
+                "according to the rubric below. Respond with ONLY a JSON object: "
+                '{{"score": <1-5>, "reasoning": "<brief explanation>"}}. '
+                "No markdown fences, no extra text.",
+            ),
+            (
+                "human",
+                "Criterion: {criterion}\n"
+                "Rubric: {rubric}\n\n"
+                "ORIGINAL NOTE:\n{original}\n\n"
+                "SUMMARY:\n{summary}",
+            ),
+        ]
     )
-    user = (
-        f"Criterion: {criterion}\n"
-        f"Rubric: {rubric}\n\n"
-        f"ORIGINAL NOTE:\n{original}\n\n"
-        f"SUMMARY:\n{summary}"
+    chain = prompt | ChatOpenRouter(
+        model=MODEL,
+        api_key=OPENROUTER_API_KEY,
+        base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
+        temperature=0,
+        timeout=60_000,
+        max_retries=0,
     )
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": MODEL,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": user},
-        ],
-        "temperature": 0,
-    }
-    with httpx.Client(timeout=60.0) as client:
-        response = client.post(OPENROUTER_URL, headers=headers, json=payload)
-        response.raise_for_status()
-    data = response.json()
-    content = data["choices"][0]["message"]["content"].strip()
+    response = chain.invoke(
+        {
+            "criterion": criterion,
+            "rubric": rubric,
+            "original": original,
+            "summary": summary,
+        }
+    )
+    content = response.content.strip()
     content = re.sub(r"^```json\s*", "", content)
     content = re.sub(r"\s*```$", "", content)
     try:
@@ -133,22 +140,18 @@ def generate_summary(content: str) -> str:
         "3. Explain the note in simple, clear language — a straightforward explanation in under 7 sentences that anyone can understand.\n"
         "4. Make sure to remove the Summary Reference from the Summarized text.\n"
     )
-    headers = {
-        "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-        "Content-Type": "application/json",
-    }
-    payload = {
-        "model": MODEL,
-        "messages": [
-            {"role": "system", "content": system},
-            {"role": "user", "content": content},
-        ],
-    }
-    with httpx.Client(timeout=60.0) as client:
-        response = client.post(OPENROUTER_URL, headers=headers, json=payload)
-        response.raise_for_status()
-    data = response.json()
-    return data["choices"][0]["message"]["content"]
+    prompt = ChatPromptTemplate.from_messages(
+        [("system", system), ("human", "{content}")]
+    )
+    chain = prompt | ChatOpenRouter(
+        model=MODEL,
+        api_key=OPENROUTER_API_KEY,
+        base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
+        timeout=60_000,
+        max_retries=0,
+    )
+    response = chain.invoke({"content": content})
+    return response.content
 
 
 def print_result(result: dict) -> None:
