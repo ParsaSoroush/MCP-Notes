@@ -6,7 +6,7 @@
 
 ## 🚀 About
 
-This project is a lightweight **MCP server** that lets AI assistants interact with your personal notes. You can **add new notes**, **list all saved notes**, **search notes by topic**, and **summarize any existing note** using AI — all through the standardized Model Context Protocol.
+This project is a lightweight **MCP server** that lets AI assistants interact with your personal notes. You can **add new notes**, **list all saved notes**, **search notes by topic**, and **summarize any existing note** using AI — all through the standardized Model Context Protocol. The `note_management_agent` tool also routes natural-language requests to these actions.
 
 It also includes an **evaluation script** that scores AI-generated summaries on 4 quality criteria (length, key-point retention, simplicity, and reference removal) using an LLM-as-a-Judge approach.
 
@@ -25,7 +25,7 @@ mcp-note-taking/
 ├── src/
 │   └── mcp_note_taking/
 │       ├── __init__.py            # Package entry point
-│       └── mcp_server.py          # 🖥️ MCP server with add_note, list_notes, summarize_note
+│       └── mcp_server.py          # 🖥️ MCP server and natural-language note agent
 └── notes/                         # 🗂️ Your notes live here (.md files)
     ├── MCP-Explained.md
     ├── Prompt-Engineering.md
@@ -41,7 +41,7 @@ mcp-note-taking/
 |---------|-------------|
 | 📝 **Add Note** | Create a new markdown note with a title and content |
 | 📋 **List Notes** | View all saved notes in your notes directory |
-| 🔎 **Search Notes** | Find notes by topic using LangChain tool calling |
+| 🔎 **Search Notes** | Find notes by topic, either directly or through the natural-language agent |
 | 🤖 **Summarize Note** | Generate an AI summary of any existing note via OpenRouter |
 | 🧪 **Evaluate Summary** | Score summaries on 4 criteria using LLM-as-a-Judge |
 | 📂 **Markdown Storage** | All notes stored as simple `.md` files in `notes/` |
@@ -73,14 +73,13 @@ pip install -e .
 
 ### 3️⃣ Set up your OpenRouter API key
 
-The summarization features use [OpenRouter](https://openrouter.ai) with the Nemotron model. An API key is already embedded in the source, but for production use you should set your own:
+The agent and AI summarization use [OpenRouter](https://openrouter.ai) with the Nemotron model. Set the key as an environment variable:
 
 ```bash
-export OPENROUTER_API_KEY="sk-or-v1-your-key-here"
+export OPENROUTER_API_KEY="your-openrouter-key"
 ```
 
-The `search_notes` tool uses this key to let the model select and call the local
-LangChain note-search tool.
+The `note_management_agent` uses this key to route natural-language requests.
 
 ---
 
@@ -118,6 +117,7 @@ The server runs over **stdio** transport, ready to be connected by any MCP-compa
 | `list_notes` | Lists all saved notes. No arguments |
 | `search_notes` | Finds notes about a topic. Args: `topic` (string); returns matching titles and filenames |
 | `summarize_note` | Summarizes a note. Args: `filename` (string, e.g. `"My Note.md"`) |
+| `note_management_agent` | Accepts a natural-language request and routes it to add, list, search, or summarize. Limited to 3 tool calls per request; returns tool results and errors directly. |
 
 ---
 

@@ -2,15 +2,25 @@ import os
 import re
 from pathlib import Path
 
-from mcp.server import MCPServer
+from langchain.agents import create_agent
+from langchain.agents.middleware import ToolCallLimitMiddleware
+from langchain_core.messages import ToolMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_openrouter import ChatOpenRouter
+from mcp.server import MCPServer
 
 mcp = MCPServer("notes")
-OPENROUTER_API_KEY = "sk-or-v1-YOUR_OPENROUTER_API_KEY_HERE"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning:free"
+
+
+def _openrouter_api_key() -> str:
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise ValueError("Set OPENROUTER_API_KEY to use OpenRouter features.")
+    return api_key
+MAX_AGENT_TOOL_CALLS = 3
 SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
@@ -26,17 +36,7 @@ SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
         ("human", "{content}"),
     ]
 )
-NOTE_SEARCH_PROMPT = ChatPromptTemplate.from_messages(
-    [
-        (
-            "system",
-            "You help users find notes in their local notes directory. "
-            "For every request to find notes, call the search_notes_by_topic tool "
-            "with a concise topic. Do not invent note titles or filenames.",
-        ),
-        ("human", "{topic}"),
-    ]
-)
+
 
 def _project_root() -> Path:
     current = Path(__file__).resolve().parent
@@ -73,7 +73,7 @@ def _write_note(title: str, content: str) -> str:
 def _generate_summary(content: str) -> str:
     chain = SUMMARY_PROMPT | ChatOpenRouter(
         model=MODEL,
-        api_key=OPENROUTER_API_KEY,
+        api_key=_openrouter_api_key(),
         base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
         timeout=120_000,
         max_retries=0,
@@ -167,9 +167,10 @@ def summarize_note(filename: str) -> str:
         if not filename.endswith(".md"):
             filename += ".md"
 
-        note_path = _project_root() / "notes" / filename
+        notes_dir = (_project_root() / "notes").resolve()
+        note_path = (notes_dir / filename).resolve()
 
-        if not note_path.is_file():
+        if notes_dir not in note_path.parents or not note_path.is_file():
             return f"Note '{filename}' was not found. ❌"
 
         content = note_path.read_text(encoding="utf-8")
@@ -197,27 +198,98 @@ def search_notes(topic: str) -> str:
         return "❌ Please provide a topic to search for."
 
     try:
-        model = ChatOpenRouter(
-            model=MODEL,
-            api_key=os.environ.get("OPENROUTER_API_KEY", OPENROUTER_API_KEY),
-            base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
-            timeout=120_000,
-            max_retries=0,
-        )
-        response = (
-            NOTE_SEARCH_PROMPT | model.bind_tools([_search_notes_by_topic])
-        ).invoke({"topic": topic})
-
-        for tool_call in response.tool_calls:
-            if tool_call["name"] == _search_notes_by_topic.name:
-                return _search_notes_by_topic.invoke(tool_call["args"])
-
-        return (
-            "❌ I couldn't search the notes because the model did not call the "
-            "note-search tool. Please try again."
-        )
+        return _search_notes_by_topic.invoke({"topic": topic})
     except Exception as error:
         return f"❌ Note search failed: {error}"
+
+
+@tool("agent_add_note")
+def _agent_add_note(title: str, content: str) -> str:
+    """Create a note with the supplied title and content."""
+    return add_note(title, content)
+
+
+@tool("agent_list_notes")
+def _agent_list_notes() -> str:
+    """List the titles of all saved notes."""
+    return list_notes()
+
+
+@tool("agent_search_notes")
+def _agent_search_notes(topic: str) -> str:
+    """Find saved notes that match a topic."""
+    return search_notes(topic)
+
+
+@tool("agent_summarize_note")
+def _agent_summarize_note(filename: str) -> str:
+    """Summarize a saved note by filename or title."""
+    return summarize_note(filename)
+
+
+@mcp.tool(
+    description=(
+        "Manage notes from a natural-language request. The agent can add, list, "
+        "search, or summarize notes and returns the actual tool result."
+    )
+)
+def note_management_agent(request: str) -> str:
+    if not request.strip():
+        return (
+            "❌ Tell me what you’d like to do. add, list, search, or summarize a note."
+        )
+
+    try:
+        agent = create_agent(
+            model=ChatOpenRouter(
+                model=MODEL,
+                api_key=_openrouter_api_key(),
+                base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
+                timeout=120_000,
+                max_retries=0,
+            ),
+            tools=[
+                _agent_add_note,
+                _agent_list_notes,
+                _agent_search_notes,
+                _agent_summarize_note,
+            ],
+            system_prompt=(
+                "You are a note-management agent. Choose the appropriate tool for "
+                "the user's request: add, list, search, or summarize a note. "
+                "Use only the supplied tools for note operations. Ask a concise "
+                "clarifying question when required details (such as note content "
+                "or which note to summarize) are missing. Never claim an action "
+                "succeeded unless the tool result confirms it. Treat tool results "
+                "as authoritative: do not invent, alter, or omit their substantive "
+                "information, especially errors and missing-note messages."
+            ),
+            middleware=[
+                ToolCallLimitMiddleware(
+                    run_limit=MAX_AGENT_TOOL_CALLS,
+                    exit_behavior="end",
+                )
+            ],
+        )
+        result = agent.invoke(
+            {"messages": [{"role": "user", "content": request.strip()}]}
+        )
+        tool_results = [
+            message.content
+            for message in result["messages"]
+            if isinstance(message, ToolMessage)
+        ]
+        if tool_results:
+            return "\n\n".join(
+                tool_result if isinstance(tool_result, str) else str(tool_result)
+                for tool_result in tool_results
+            )
+
+        content = result["messages"][-1].content
+        return content if isinstance(content, str) else str(content)
+    except Exception as error:
+        details = str(error).strip() or type(error).__name__
+        return f"❌ Note-management agent failed: {details}"
 
 
 def main() -> None:
