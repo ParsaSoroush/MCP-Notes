@@ -73,13 +73,16 @@ pip install -e .
 
 ### 3️⃣ Set up your OpenRouter API key
 
-The agent and AI summarization use [OpenRouter](https://openrouter.ai) with the Nemotron model. Set the key as an environment variable:
+The agent and AI summarization use [OpenRouter](https://openrouter.ai) with the Nemotron model. For this local learning setup, the key is configured in the source code:
 
-```bash
-export OPENROUTER_API_KEY="your-openrouter-key"
+```python
+# src/mcp_note_taking/mcp_server.py
+OPENROUTER_API_KEY = "YOUR_OPENROUTER_API_KEY"
 ```
 
-The `note_management_agent` uses this key to route natural-language requests.
+Replace the placeholder with your OpenRouter key. The `note_management_agent`
+and AI summarization use this value. Never commit or share the source file with
+a real API key; keep the placeholder in shared code.
 
 ---
 

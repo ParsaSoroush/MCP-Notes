@@ -13,13 +13,8 @@ from mcp.server import MCPServer
 mcp = MCPServer("notes")
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning:free"
+OPENROUTER_API_KEY = "YOUR_OPENROUTER_API_KEY"
 
-
-def _openrouter_api_key() -> str:
-    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    if not api_key:
-        raise ValueError("Set OPENROUTER_API_KEY to use OpenRouter features.")
-    return api_key
 MAX_AGENT_TOOL_CALLS = 3
 SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
     [
@@ -73,7 +68,7 @@ def _write_note(title: str, content: str) -> str:
 def _generate_summary(content: str) -> str:
     chain = SUMMARY_PROMPT | ChatOpenRouter(
         model=MODEL,
-        api_key=_openrouter_api_key(),
+        api_key=OPENROUTER_API_KEY,
         base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
         timeout=120_000,
         max_retries=0,
@@ -243,7 +238,7 @@ def note_management_agent(request: str) -> str:
         agent = create_agent(
             model=ChatOpenRouter(
                 model=MODEL,
-                api_key=_openrouter_api_key(),
+                api_key=OPENROUTER_API_KEY,
                 base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
                 timeout=120_000,
                 max_retries=0,

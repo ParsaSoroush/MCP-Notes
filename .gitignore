@@ -9,5 +9,8 @@ wheels/
 # Virtual environments
 .venv
 
+# Local Langfuse secrets
+infra/langfuse/.env
+
 # macOS system files
 .DS_Store
