@@ -73,16 +73,18 @@ pip install -e .
 
 ### 3️⃣ Set up your OpenRouter API key
 
-The agent and AI summarization use [OpenRouter](https://openrouter.ai) with the Nemotron model. For this local learning setup, the key is configured in the source code:
+The natural-language agent and AI summarization use [OpenRouter](https://openrouter.ai)
+with the Nemotron model. Create an API key in your OpenRouter account, then open
+`src/mcp_note_taking/mcp_server.py` and replace the placeholder:
 
 ```python
-# src/mcp_note_taking/mcp_server.py
-OPENROUTER_API_KEY = "YOUR_OPENROUTER_API_KEY"
+OPENROUTER_API_KEY = "YOUR_API_KEY"
 ```
 
-Replace the placeholder with your OpenRouter key. The `note_management_agent`
-and AI summarization use this value. Never commit or share the source file with
-a real API key; keep the placeholder in shared code.
+Use your actual key in place of `YOUR_API_KEY`. Both `note_management_agent` and
+`summarize_note` use it. Keep the key private: do not commit it, share it, or
+include it in screenshots. Restore the placeholder before committing or sharing
+the source.
 
 ---
 
@@ -111,6 +113,27 @@ The server runs over **stdio** transport, ready to be connected by any MCP-compa
   }
 }
 ```
+
+## 🔎 Trace note summaries with Langfuse
+
+The `summarize_note` tool sends each request to the local **MCP Notes** Langfuse
+project when the Langfuse credentials are configured in
+`src/mcp_note_taking/mcp_server.py`:
+
+1. Start the local Langfuse stack with `./infra/langfuse/start.sh`.
+2. Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` to the **MCP Notes
+   project** keys in `mcp_server.py`, then restart the MCP server.
+   `LANGFUSE_BASE_URL` defaults to `http://localhost:YOUR_BASE_URL`.
+3. Call `summarize_note` in MCP Inspector with a synthetic test note.
+4. Open Langfuse at http://localhost:YOUR_BASE_URL and inspect
+   **Observability / Tracing**. Each request has a `summarize_note` tool
+   observation with a nested LangChain/model generation, including its input
+   and output.
+
+Trace input/output contains note text and generated summaries. Use test notes
+only. Replace local credentials with placeholders before committing or sharing
+the source; changing a key after it has been committed does not remove it from
+Git history.
 
 ### Available MCP Tools
 

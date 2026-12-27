@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 from pathlib import Path
@@ -8,12 +9,42 @@ from langchain_core.messages import ToolMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_openrouter import ChatOpenRouter
+from langfuse import Langfuse, propagate_attributes
+from langfuse.langchain import CallbackHandler
 from mcp.server import MCPServer
 
 mcp = MCPServer("notes")
+logger = logging.getLogger(__name__)
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning:free"
-OPENROUTER_API_KEY = "YOUR_OPENROUTER_API_KEY"
+LANGFUSE_SECRET_KEY="YOUR_SECRET_KEY"
+LANGFUSE_PUBLIC_KEY="YOUR_PUBLIC_KEY"
+LANGFUSE_BASE_URL="http://localhost:YOUR_BASE_URL"
+
+
+def _langfuse_credentials_are_configured() -> bool:
+    credentials = (LANGFUSE_PUBLIC_KEY, LANGFUSE_SECRET_KEY)
+    return all(
+        credential and not credential.startswith("YOUR_")
+        for credential in credentials
+    )
+
+
+LANGFUSE_CLIENT = (
+    Langfuse(
+        public_key=LANGFUSE_PUBLIC_KEY,
+        secret_key=LANGFUSE_SECRET_KEY,
+        base_url=LANGFUSE_BASE_URL,
+    )
+    if _langfuse_credentials_are_configured()
+    else None
+)
+if LANGFUSE_CLIENT is None:
+    logger.warning(
+        "Langfuse tracing is disabled. Set the Langfuse project credentials "
+        "in mcp_server.py to enable summarize_note traces."
+    )
+OPENROUTER_API_KEY = "YOUR_API_KEY"
 
 MAX_AGENT_TOOL_CALLS = 3
 SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
@@ -73,7 +104,13 @@ def _generate_summary(content: str) -> str:
         timeout=120_000,
         max_retries=0,
     )
-    response = chain.invoke({"content": content})
+    config = {}
+    if LANGFUSE_CLIENT is not None:
+        config = {
+            "callbacks": [CallbackHandler(public_key=LANGFUSE_PUBLIC_KEY)],
+            "run_name": "summarize_note_model",
+        }
+    response = chain.invoke({"content": content}, config=config)
     return response.content
 
 
@@ -158,6 +195,39 @@ def list_notes() -> str:
 
 @mcp.tool(description="Summarizes an existing note using AI")
 def summarize_note(filename: str) -> str:
+    note_id = Path(filename).name
+    if not note_id.endswith(".md"):
+        note_id += ".md"
+
+    if LANGFUSE_CLIENT is None:
+        return _summarize_note_file(filename)
+
+    result = None
+    try:
+        with LANGFUSE_CLIENT.start_as_current_observation(
+            as_type="tool",
+            name="summarize_note",
+            input={"note_id": note_id},
+        ) as operation:
+            with propagate_attributes(
+                trace_name="summarize_note",
+                metadata={"operation": "summarize_note", "note_id": note_id},
+            ):
+                result = _summarize_note_file(filename)
+            operation.update(output={"status": "completed"})
+    except Exception:
+        logger.exception("Langfuse tracing failed during summarize_note")
+        if result is None:
+            result = _summarize_note_file(filename)
+    finally:
+        try:
+            LANGFUSE_CLIENT.flush()
+        except Exception:
+            logger.exception("Failed to flush the summarize_note trace to Langfuse")
+    return result
+
+
+def _summarize_note_file(filename: str) -> str:
     try:
         if not filename.endswith(".md"):
             filename += ".md"
