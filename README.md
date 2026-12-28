@@ -179,6 +179,57 @@ python evaluate_summary.py notes/Some-Note.md summary.txt
 | Packaging | 📦 [uv](https://github.com/astral-sh/uv) / [uv_build](https://github.com/astral-sh/uv-build) |
 | Storage | 🗂️ Markdown files (`.md`) |
 
+## 🧪 Run credential-free tests
+
+The automated regression tests use Python's built-in `unittest` module and do
+not require OpenRouter or Langfuse credentials:
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+Tests create synthetic notes in temporary directories and do not read or modify
+the repository's `notes/` directory. Summary generation and agent model
+responses are deterministic test doubles.
+
+### Check the MCP-facing agent with MCP Inspector
+
+Start the test-only MCP server target through MCP Inspector:
+
+```bash
+npx @modelcontextprotocol/inspector uv run python -m tests.inspector_server
+```
+
+In the Inspector, call `note_management_agent` with these synthetic requests:
+
+- `Add the Inspector Smoke Test note.`
+- `List notes.`
+- `Search for Inspector Smoke.`
+- `Summarize Inspector Summary Fixture.`
+- `Search for absent inspector fixture.`
+
+For a repeatable command-line MCP Inspector check, invoke one request like this:
+
+```bash
+npx @modelcontextprotocol/inspector --cli \
+  uv run python -m tests.inspector_server \
+  --method tools/call \
+  --tool-name note_management_agent \
+  --tool-args-json '{"request":"Add the Inspector Smoke Test note."}' \
+  --format json
+```
+
+Each CLI invocation starts a fresh server process and isolated temporary
+directory; the summary fixture is preloaded for list, search, and summarize
+checks.
+
+This launcher uses the real MCP server registration but a deterministic
+test-only agent adapter. It creates a temporary notes directory, stubs summary
+generation, and does not contact OpenRouter or Langfuse. Its preloaded fixture
+is also synthetic and isolated. Its purpose is to smoke-test MCP tool exposure
+and request/response handling; the automated `unittest` suite checks agent tool
+execution and middleware behavior.
+
 ---
 
 ## 🤝 Contributing
