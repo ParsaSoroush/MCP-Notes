@@ -2,6 +2,7 @@ import logging
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import ToolCallLimitMiddleware
@@ -9,17 +10,18 @@ from langchain_core.messages import ToolMessage
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_core.tools import tool
 from langchain_openrouter import ChatOpenRouter
-from langfuse import Langfuse, propagate_attributes
-from langfuse.langchain import CallbackHandler
+from langfuse import Langfuse
 from mcp.server import MCPServer
+
+from mcp_note_taking.observability import run_traced_operation
 
 mcp = MCPServer("notes")
 logger = logging.getLogger(__name__)
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning:free"
-LANGFUSE_SECRET_KEY="YOUR_SECRET_KEY"
-LANGFUSE_PUBLIC_KEY="YOUR_PUBLIC_KEY"
-LANGFUSE_BASE_URL="http://localhost:YOUR_BASE_URL"
+LANGFUSE_SECRET_KEY = "YOUR_SECRET_KEY"
+LANGFUSE_PUBLIC_KEY = "YOUR_PUBLIC_KEY"
+LANGFUSE_BASE_URL = "http://localhost:YOUR_BASE_URL"
 
 
 def _langfuse_credentials_are_configured() -> bool:
@@ -42,9 +44,22 @@ LANGFUSE_CLIENT = (
 if LANGFUSE_CLIENT is None:
     logger.warning(
         "Langfuse tracing is disabled. Set the Langfuse project credentials "
-        "in mcp_server.py to enable summarize_note traces."
+        "in mcp_server.py to enable tool and agent traces."
     )
 OPENROUTER_API_KEY = "YOUR_API_KEY"
+
+
+def _run_traced_operation(**kwargs: Any) -> str:
+    return run_traced_operation(
+        LANGFUSE_CLIENT,
+        sensitive_values=(
+            LANGFUSE_SECRET_KEY,
+            LANGFUSE_PUBLIC_KEY,
+            OPENROUTER_API_KEY,
+        ),
+        **kwargs,
+    )
+
 
 MAX_AGENT_TOOL_CALLS = 3
 SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
@@ -104,14 +119,21 @@ def _generate_summary(content: str) -> str:
         timeout=120_000,
         max_retries=0,
     )
-    config = {}
-    if LANGFUSE_CLIENT is not None:
-        config = {
-            "callbacks": [CallbackHandler(public_key=LANGFUSE_PUBLIC_KEY)],
-            "run_name": "summarize_note_model",
-        }
-    response = chain.invoke({"content": content}, config=config)
-    return response.content
+    prompt = SUMMARY_PROMPT.invoke({"content": content}).to_string()
+
+    def invoke_model() -> str:
+        response = chain.invoke({"content": content})
+        return response.content
+
+    return _run_traced_operation(
+        name="summarize_note_model",
+        action=invoke_model,
+        input={"prompt": prompt},
+        metadata={"operation": "summarize_note"},
+        as_type="generation",
+        model=MODEL,
+        flush=False,
+    )
 
 
 @tool("search_notes_by_topic")
@@ -168,6 +190,16 @@ def _search_notes_by_topic(topic: str) -> str:
 
 @mcp.tool(description="This tool will create a new note")
 def add_note(title: str, content: str) -> str:
+    return _run_traced_operation(
+        name="add_note",
+        action=lambda: _add_note(title, content),
+        input={"title": title, "content": content},
+        metadata={"operation": "add_note"},
+        trace_name="add_note",
+    )
+
+
+def _add_note(title: str, content: str) -> str:
     try:
         filename = _write_note(title, content)
         return f"Note Added Successfully ✅ ({filename})"
@@ -176,6 +208,16 @@ def add_note(title: str, content: str) -> str:
 
 @mcp.tool(description="This tool lists all available notes")
 def list_notes() -> str:
+    return _run_traced_operation(
+        name="list_notes",
+        action=_list_notes,
+        input={},
+        metadata={"operation": "list_notes"},
+        trace_name="list_notes",
+    )
+
+
+def _list_notes() -> str:
     notes_dir = _project_root() / "notes"
     if not notes_dir.exists():
         return "No notes found. Your notes directory is empty."
@@ -199,32 +241,13 @@ def summarize_note(filename: str) -> str:
     if not note_id.endswith(".md"):
         note_id += ".md"
 
-    if LANGFUSE_CLIENT is None:
-        return _summarize_note_file(filename)
-
-    result = None
-    try:
-        with LANGFUSE_CLIENT.start_as_current_observation(
-            as_type="tool",
-            name="summarize_note",
-            input={"note_id": note_id},
-        ) as operation:
-            with propagate_attributes(
-                trace_name="summarize_note",
-                metadata={"operation": "summarize_note", "note_id": note_id},
-            ):
-                result = _summarize_note_file(filename)
-            operation.update(output={"status": "completed"})
-    except Exception:
-        logger.exception("Langfuse tracing failed during summarize_note")
-        if result is None:
-            result = _summarize_note_file(filename)
-    finally:
-        try:
-            LANGFUSE_CLIENT.flush()
-        except Exception:
-            logger.exception("Failed to flush the summarize_note trace to Langfuse")
-    return result
+    return _run_traced_operation(
+        name="summarize_note",
+        action=lambda: _summarize_note_file(filename),
+        input={"filename": filename, "note_id": note_id},
+        metadata={"operation": "summarize_note", "note_id": note_id},
+        trace_name="summarize_note",
+    )
 
 
 def _summarize_note_file(filename: str) -> str:
@@ -259,6 +282,16 @@ def _summarize_note_file(filename: str) -> str:
     )
 )
 def search_notes(topic: str) -> str:
+    return _run_traced_operation(
+        name="search_notes",
+        action=lambda: _search_notes(topic),
+        input={"topic": topic},
+        metadata={"operation": "search_notes"},
+        trace_name="search_notes",
+    )
+
+
+def _search_notes(topic: str) -> str:
     if not topic.strip():
         return "❌ Please provide a topic to search for."
 
@@ -271,25 +304,56 @@ def search_notes(topic: str) -> str:
 @tool("agent_add_note")
 def _agent_add_note(title: str, content: str) -> str:
     """Create a note with the supplied title and content."""
-    return add_note(title, content)
+    return _run_traced_operation(
+        name="add_note",
+        action=lambda: _add_note(title, content),
+        input={"title": title, "content": content},
+        metadata={"operation": "add_note", "source": "note_management_agent"},
+        flush=False,
+    )
 
 
 @tool("agent_list_notes")
 def _agent_list_notes() -> str:
     """List the titles of all saved notes."""
-    return list_notes()
+    return _run_traced_operation(
+        name="list_notes",
+        action=_list_notes,
+        input={},
+        metadata={"operation": "list_notes", "source": "note_management_agent"},
+        flush=False,
+    )
 
 
 @tool("agent_search_notes")
 def _agent_search_notes(topic: str) -> str:
     """Find saved notes that match a topic."""
-    return search_notes(topic)
+    return _run_traced_operation(
+        name="search_notes",
+        action=lambda: _search_notes(topic),
+        input={"topic": topic},
+        metadata={"operation": "search_notes", "source": "note_management_agent"},
+        flush=False,
+    )
 
 
 @tool("agent_summarize_note")
 def _agent_summarize_note(filename: str) -> str:
     """Summarize a saved note by filename or title."""
-    return summarize_note(filename)
+    note_id = Path(filename).name
+    if not note_id.endswith(".md"):
+        note_id += ".md"
+    return _run_traced_operation(
+        name="summarize_note",
+        action=lambda: _summarize_note_file(filename),
+        input={"filename": filename, "note_id": note_id},
+        metadata={
+            "operation": "summarize_note",
+            "note_id": note_id,
+            "source": "note_management_agent",
+        },
+        flush=False,
+    )
 
 
 @mcp.tool(
@@ -299,12 +363,12 @@ def _agent_summarize_note(filename: str) -> str:
     )
 )
 def note_management_agent(request: str) -> str:
-    if not request.strip():
-        return (
-            "❌ Tell me what you’d like to do. add, list, search, or summarize a note."
-        )
+    def invoke_agent() -> str:
+        if not request.strip():
+            return (
+                "❌ Tell me what you’d like to do. add, list, search, or summarize a note."
+            )
 
-    try:
         agent = create_agent(
             model=ChatOpenRouter(
                 model=MODEL,
@@ -352,9 +416,25 @@ def note_management_agent(request: str) -> str:
 
         content = result["messages"][-1].content
         return content if isinstance(content, str) else str(content)
-    except Exception as error:
-        details = str(error).strip() or type(error).__name__
-        return f"❌ Note-management agent failed: {details}"
+
+    def invoke_agent_safely() -> str:
+        try:
+            return invoke_agent()
+        except Exception as error:
+            details = str(error).strip() or type(error).__name__
+            return f"❌ Note-management agent failed: {details}"
+
+    return _run_traced_operation(
+        name="note_management_agent",
+        action=invoke_agent_safely,
+        input={"request": request},
+        metadata={
+            "operation": "note_management_agent",
+            "tool_call_limit": MAX_AGENT_TOOL_CALLS,
+        },
+        as_type="agent",
+        trace_name="note_management_agent",
+    )
 
 
 def main() -> None:

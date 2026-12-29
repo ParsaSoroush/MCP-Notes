@@ -114,24 +114,30 @@ The server runs over **stdio** transport, ready to be connected by any MCP-compa
 }
 ```
 
-## 🔎 Trace note summaries with Langfuse
+## 🔎 Trace tools and agents with Langfuse
 
-The `summarize_note` tool sends each request to the local **MCP Notes** Langfuse
-project when the Langfuse credentials are configured in
+The public MCP tools (`add_note`, `list_notes`, `search_notes`, and
+`summarize_note`) and `note_management_agent` send trace metadata to the local
+**MCP Notes** Langfuse project when the Langfuse credentials are configured in
 `src/mcp_note_taking/mcp_server.py`:
 
 1. Start the local Langfuse stack with `./infra/langfuse/start.sh`.
 2. Set `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` to the **MCP Notes
    project** keys in `mcp_server.py`, then restart the MCP server.
-   `LANGFUSE_BASE_URL` defaults to `http://localhost:YOUR_BASE_URL`.
-3. Call `summarize_note` in MCP Inspector with a synthetic test note.
-4. Open Langfuse at http://localhost:YOUR_BASE_URL and inspect
-   **Observability / Tracing**. Each request has a `summarize_note` tool
-   observation with a nested LangChain/model generation, including its input
-   and output.
+   `LANGFUSE_BASE_URL` points to `http://localhost:3000` for the local stack.
+3. Call a tool or `note_management_agent` in MCP Inspector with synthetic test
+   data.
+4. Open [http://localhost:3000](http://localhost:3000) and inspect
+   **Observability / Tracing**. Direct tool calls have a trace named for the
+   operation. An agent request has one `note_management_agent` trace with its
+   tool operations nested beneath it. Summary traces include a nested model
+   generation observation.
 
-Trace input/output contains note text and generated summaries. Use test notes
-only. Replace local credentials with placeholders before committing or sharing
+Traces include tool and agent inputs and outputs, note bodies, model prompts,
+generated summaries, and tool results. Configured Langfuse/OpenRouter keys and
+common credential patterns are redacted before trace data is sent. Because note
+content is included, use Langfuse only for data you are authorized to store
+there. Replace local credentials with placeholders before committing or sharing
 the source; changing a key after it has been committed does not remove it from
 Git history.
 

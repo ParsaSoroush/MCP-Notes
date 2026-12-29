@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -6,7 +7,38 @@ from unittest.mock import patch
 from langchain_core.messages import AIMessage
 
 from mcp_note_taking import mcp_server
+from mcp_note_taking.observability import run_traced_operation
 from tests.support.fake_chat_model import scripted_model, tool_call
+
+
+class FakeObservation:
+    def __init__(self, client, details: dict) -> None:
+        self.details = details
+        self.updates: list[dict] = []
+        self.parent = client.stack[-1] if client.stack else None
+
+    def update(self, **kwargs) -> None:
+        self.updates.append(kwargs)
+
+
+class FakeLangfuseClient:
+    def __init__(self) -> None:
+        self.observations: list[FakeObservation] = []
+        self.stack: list[FakeObservation] = []
+        self.flush_count = 0
+
+    @contextmanager
+    def start_as_current_observation(self, **kwargs):
+        observation = FakeObservation(self, kwargs)
+        self.observations.append(observation)
+        self.stack.append(observation)
+        try:
+            yield observation
+        finally:
+            self.stack.pop()
+
+    def flush(self) -> None:
+        self.flush_count += 1
 
 
 class NoteManagementTests(unittest.TestCase):
@@ -38,6 +70,15 @@ class NoteManagementTests(unittest.TestCase):
         )
         with patch.object(mcp_server, "ChatOpenRouter", return_value=model):
             return mcp_server.note_management_agent(request)
+
+    @staticmethod
+    def trace_payload(client: FakeLangfuseClient) -> str:
+        return repr(
+            [
+                (observation.details, observation.updates)
+                for observation in client.observations
+            ]
+        )
 
     # Verifies adding a note writes its exact content only to the isolated test notes directory.
     def test_add_note_writes_only_to_isolated_notes_directory(self) -> None:
@@ -90,6 +131,179 @@ class NoteManagementTests(unittest.TestCase):
         generate_summary.assert_called_once_with(
             "A synthetic note with two test-only points."
         )
+
+    def test_add_note_trace_includes_body_but_redacts_credentials(self) -> None:
+        client = FakeLangfuseClient()
+        langfuse_secret = "TEST_LANGFUSE_SECRET_CREDENTIAL"
+        langfuse_public = "TEST_LANGFUSE_PUBLIC_CREDENTIAL"
+        openrouter_key = "TEST_OPENROUTER_CREDENTIAL"
+        embedded_api_key = "TEST_NOTE_EMBEDDED_KEY"
+        note_body = (
+            f"UNIQUE_SYNTHETIC_NOTE_BODY_MARKER {langfuse_secret} "
+            f"{langfuse_public} {openrouter_key} api_key={embedded_api_key}"
+        )
+        with (
+            patch.object(mcp_server, "LANGFUSE_CLIENT", client),
+            patch.object(mcp_server, "LANGFUSE_SECRET_KEY", langfuse_secret),
+            patch.object(mcp_server, "LANGFUSE_PUBLIC_KEY", langfuse_public),
+            patch.object(mcp_server, "OPENROUTER_API_KEY", openrouter_key),
+        ):
+            result = mcp_server.add_note("Safe Trace Title", note_body)
+
+        self.assertIn("Safe Trace Title.md", result)
+        self.assertEqual(len(client.observations), 1)
+        observation = client.observations[0]
+        self.assertEqual(observation.details["name"], "add_note")
+        trace_payload = self.trace_payload(client)
+        self.assertIn("UNIQUE_SYNTHETIC_NOTE_BODY_MARKER", trace_payload)
+        self.assertIn("Safe Trace Title", trace_payload)
+        self.assertNotIn(langfuse_secret, trace_payload)
+        self.assertNotIn(langfuse_public, trace_payload)
+        self.assertNotIn(openrouter_key, trace_payload)
+        self.assertNotIn(embedded_api_key, trace_payload)
+        self.assertEqual(
+            observation.details["input"]["content"].count("[REDACTED_CREDENTIAL]"),
+            4,
+        )
+        self.assertEqual(
+            observation.updates[-1]["output"]["status"],
+            "completed",
+        )
+        self.assertIn("Note Added Successfully", observation.updates[-1]["output"]["result"])
+        self.assertEqual(client.flush_count, 1)
+
+    def test_list_search_and_summarize_capture_inputs_and_outputs(self) -> None:
+        client = FakeLangfuseClient()
+        note_body = "UNIQUE_SYNTHETIC_DIRECT_TOOL_BODY_MARKER"
+        model = scripted_model(AIMessage(content="Safe summary."))
+        self.write_fixture_note("Direct Trace Fixture.md", note_body)
+        with (
+            patch.object(mcp_server, "LANGFUSE_CLIENT", client),
+            patch.object(mcp_server, "ChatOpenRouter", return_value=model),
+        ):
+            mcp_server.list_notes()
+            mcp_server.search_notes("Direct Trace")
+            mcp_server.search_notes("No Matching Trace Topic")
+            mcp_server.summarize_note("Direct Trace Fixture.md")
+
+        self.assertEqual(
+            [observation.details["name"] for observation in client.observations],
+            [
+                "list_notes",
+                "search_notes",
+                "search_notes",
+                "summarize_note",
+                "summarize_note_model",
+            ],
+        )
+        self.assertIs(client.observations[4].parent, client.observations[3])
+        self.assertEqual(
+            client.observations[1].details["input"],
+            {"topic": "Direct Trace"},
+        )
+        self.assertEqual(
+            client.observations[2].updates[-1]["output"],
+            {
+                "result": (
+                    "❌ No notes matched the topic 'No Matching Trace Topic'. "
+                    "Try a broader or different topic."
+                ),
+                "status": "completed",
+            },
+        )
+        self.assertIn(note_body, self.trace_payload(client))
+        self.assertIn("Safe summary.", self.trace_payload(client))
+        self.assertIn("Direct Trace Fixture.md", self.trace_payload(client))
+        self.assertEqual(client.flush_count, 4)
+
+    def test_summary_model_generation_captures_prompt_and_output_without_credentials(
+        self,
+    ) -> None:
+        client = FakeLangfuseClient()
+        langfuse_secret = "TEST_SUMMARY_LANGFUSE_SECRET"
+        openrouter_key = "TEST_SUMMARY_OPENROUTER_KEY"
+        note_body = f"UNIQUE_SYNTHETIC_SUMMARY_INPUT_MARKER {langfuse_secret}"
+        summary_text = f"UNIQUE_SYNTHETIC_SUMMARY_OUTPUT {openrouter_key}"
+        model = scripted_model(AIMessage(content=summary_text))
+        with (
+            patch.object(mcp_server, "LANGFUSE_CLIENT", client),
+            patch.object(mcp_server, "LANGFUSE_SECRET_KEY", langfuse_secret),
+            patch.object(mcp_server, "OPENROUTER_API_KEY", openrouter_key),
+            patch.object(mcp_server, "ChatOpenRouter", return_value=model),
+        ):
+            result = mcp_server._generate_summary(note_body)
+
+        self.assertEqual(result, summary_text)
+        self.assertEqual(len(client.observations), 1)
+        observation = client.observations[0]
+        self.assertEqual(observation.details["name"], "summarize_note_model")
+        self.assertEqual(observation.details["as_type"], "generation")
+        self.assertEqual(observation.details["model"], mcp_server.MODEL)
+        trace_payload = self.trace_payload(client)
+        self.assertIn("UNIQUE_SYNTHETIC_SUMMARY_INPUT_MARKER", trace_payload)
+        self.assertIn("UNIQUE_SYNTHETIC_SUMMARY_OUTPUT", trace_payload)
+        self.assertNotIn(langfuse_secret, trace_payload)
+        self.assertNotIn(openrouter_key, trace_payload)
+        self.assertIn("[REDACTED_CREDENTIAL]", trace_payload)
+        self.assertEqual(client.flush_count, 0)
+
+    def test_agent_trace_captures_request_and_tool_data_without_credentials(self) -> None:
+        client = FakeLangfuseClient()
+        openrouter_key = "TEST_AGENT_OPENROUTER_CREDENTIAL"
+        note_body = f"UNIQUE_SYNTHETIC_AGENT_BODY_MARKER {openrouter_key}"
+        request = f"Add a note containing {note_body}"
+        model = scripted_model(
+            tool_call(
+                "agent_add_note",
+                {"title": "Agent Trace Fixture", "content": note_body},
+            ),
+            AIMessage(content="The note was added."),
+        )
+        with (
+            patch.object(mcp_server, "LANGFUSE_CLIENT", client),
+            patch.object(mcp_server, "OPENROUTER_API_KEY", openrouter_key),
+            patch.object(mcp_server, "ChatOpenRouter", return_value=model),
+        ):
+            result = mcp_server.note_management_agent(request)
+
+        self.assertIn("Agent Trace Fixture.md", result)
+        self.assertEqual(
+            [observation.details["name"] for observation in client.observations],
+            ["note_management_agent", "add_note"],
+        )
+        self.assertIs(client.observations[1].parent, client.observations[0])
+        self.assertEqual(client.observations[0].details["as_type"], "agent")
+        trace_payload = self.trace_payload(client)
+        self.assertIn("Add a note containing", trace_payload)
+        self.assertIn("UNIQUE_SYNTHETIC_AGENT_BODY_MARKER", trace_payload)
+        self.assertIn("Agent Trace Fixture.md", trace_payload)
+        self.assertNotIn(openrouter_key, trace_payload)
+        self.assertIn("[REDACTED_CREDENTIAL]", trace_payload)
+        self.assertEqual(client.flush_count, 1)
+
+    def test_observation_start_failure_runs_operation_only_once(self) -> None:
+        class FailingLangfuseClient(FakeLangfuseClient):
+            def start_as_current_observation(self, **kwargs):
+                raise RuntimeError("synthetic Langfuse startup failure")
+
+        client = FailingLangfuseClient()
+        calls = 0
+
+        def action() -> str:
+            nonlocal calls
+            calls += 1
+            return "operation completed"
+
+        with patch("mcp_note_taking.observability.logger.exception"):
+            result = run_traced_operation(
+                client,
+                name="synthetic_operation",
+                action=action,
+            )
+
+        self.assertEqual(result, "operation completed")
+        self.assertEqual(calls, 1)
+        self.assertEqual(client.flush_count, 1)
 
     # Verifies a missing note is reported without invoking summary generation.
     def test_summarize_missing_note_does_not_call_summary_provider(self) -> None:
@@ -200,7 +414,7 @@ class NoteManagementTests(unittest.TestCase):
         )
         with (
             patch.object(mcp_server, "ChatOpenRouter", return_value=model),
-            patch.object(mcp_server, "list_notes", side_effect=count_list_calls),
+            patch.object(mcp_server, "_list_notes", side_effect=count_list_calls),
         ):
             result = mcp_server.note_management_agent(
                 "List notes repeatedly for the tool-limit test."
