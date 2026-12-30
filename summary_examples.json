@@ -1,0 +1,14 @@
+[
+  {
+    "id": "decisions-and-actions",
+    "note": "# Synthetic Planning Sync\n\nThe team decided to ship the offline export on March 12. Maya owns the export button, and Leo will update the release checklist by March 8. The team will review the rollout at the next planning meeting.\n\n## Summary Reference\n\nThe previous summary said the release was planned for March 10 and assigned the button to Leo."
+  },
+  {
+    "id": "dates-and-owners",
+    "note": "# Synthetic Onboarding\n\nRina starts on April 6 and will join the platform team. Omar is her onboarding buddy. The access request is due April 2, and the first-week goal is to run the test suite and document any setup issues."
+  },
+  {
+    "id": "simple-explanation",
+    "note": "# Synthetic Cache Note\n\nThe service stores frequently requested records in a short-lived cache to reduce database reads. Cached entries expire after 15 minutes. If a record changes, the update process clears its cached copy so the next request reads fresh data."
+  }
+]

@@ -21,7 +21,7 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning:free"
 LANGFUSE_SECRET_KEY = "YOUR_SECRET_KEY"
 LANGFUSE_PUBLIC_KEY = "YOUR_PUBLIC_KEY"
-LANGFUSE_BASE_URL = "http://localhost:YOUR_BASE_URL"
+LANGFUSE_BASE_URL="http://localhost:3000"
 
 
 def _langfuse_credentials_are_configured() -> bool:
@@ -62,21 +62,69 @@ def _run_traced_operation(**kwargs: Any) -> str:
 
 
 MAX_AGENT_TOOL_CALLS = 3
+SUMMARY_PROMPT_NAME = "note-summary"
+SUMMARY_PROMPT_LABEL = "production"
 SUMMARY_PROMPT = ChatPromptTemplate.from_messages(
     [
         (
             "system",
             "You are a note summarization assistant. "
             "Summarize the given note into a shorter version following these rules: "
-            "1. The summary must be under 7 sentences. "
+            "1. The summary must contain 7 or fewer sentences. "
             "2. Keep all key points of the original note (main ideas, decisions, dates, owners, action items, key entities). "
-            "3. Explain the note in simple, clear language — a straightforward explanation in under 7 sentences that anyone can understand, without copying the original format."
-            "4. Make sure to remove the Summary Reference from the Summarized text"
+            "3. Explain the note in simple, clear language that anyone can understand, without copying the original format. "
+            "4. Remove any section labeled Summary Reference and its contents from the summary. "
+            "5. Do not refer to the summary itself (for example, do not say 'this summary'). "
             "Keep it concise and easy to read.",
         ),
         ("human", "{content}"),
     ]
 )
+
+
+def _resolve_summary_prompt() -> tuple[ChatPromptTemplate, Any | None, dict[str, Any]]:
+    """Load the production summary prompt, falling back to the local prompt."""
+    if LANGFUSE_CLIENT is None:
+        return (
+            SUMMARY_PROMPT,
+            None,
+            {
+                "prompt_name": SUMMARY_PROMPT_NAME,
+                "prompt_source": "local_fallback",
+            },
+        )
+
+    try:
+        langfuse_prompt = LANGFUSE_CLIENT.get_prompt(
+            SUMMARY_PROMPT_NAME,
+            label=SUMMARY_PROMPT_LABEL,
+            type="chat",
+        )
+        prompt = ChatPromptTemplate.from_messages(
+            langfuse_prompt.get_langchain_prompt()
+        )
+        return (
+            prompt,
+            langfuse_prompt,
+            {
+                "prompt_name": langfuse_prompt.name,
+                "prompt_version": langfuse_prompt.version,
+                "prompt_source": "langfuse",
+            },
+        )
+    except Exception:
+        logger.warning(
+            "Could not load Langfuse prompt %s; using the local summary prompt.",
+            SUMMARY_PROMPT_NAME,
+        )
+        return (
+            SUMMARY_PROMPT,
+            None,
+            {
+                "prompt_name": SUMMARY_PROMPT_NAME,
+                "prompt_source": "local_fallback",
+            },
+        )
 
 
 def _project_root() -> Path:
@@ -112,14 +160,15 @@ def _write_note(title: str, content: str) -> str:
 
 
 def _generate_summary(content: str) -> str:
-    chain = SUMMARY_PROMPT | ChatOpenRouter(
+    prompt_template, langfuse_prompt, prompt_metadata = _resolve_summary_prompt()
+    chain = prompt_template | ChatOpenRouter(
         model=MODEL,
         api_key=OPENROUTER_API_KEY,
         base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
         timeout=120_000,
         max_retries=0,
     )
-    prompt = SUMMARY_PROMPT.invoke({"content": content}).to_string()
+    prompt = prompt_template.invoke({"content": content}).to_string()
 
     def invoke_model() -> str:
         response = chain.invoke({"content": content})
@@ -129,9 +178,10 @@ def _generate_summary(content: str) -> str:
         name="summarize_note_model",
         action=invoke_model,
         input={"prompt": prompt},
-        metadata={"operation": "summarize_note"},
+        metadata={"operation": "summarize_note", **prompt_metadata},
         as_type="generation",
         model=MODEL,
+        prompt=langfuse_prompt,
         flush=False,
     )
 

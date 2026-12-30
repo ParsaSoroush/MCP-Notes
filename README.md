@@ -8,7 +8,7 @@
 
 This project is a lightweight **MCP server** that lets AI assistants interact with your personal notes. You can **add new notes**, **list all saved notes**, **search notes by topic**, and **summarize any existing note** using AI — all through the standardized Model Context Protocol. The `note_management_agent` tool also routes natural-language requests to these actions.
 
-It also includes an **evaluation script** that scores AI-generated summaries on 4 quality criteria (length, key-point retention, simplicity, and reference removal) using an LLM-as-a-Judge approach.
+It also includes a **summary evaluation workflow** that checks generated summaries against five quality criteria and records results in Langfuse.
 
 ---
 
@@ -22,10 +22,14 @@ mcp-note-taking/
 ├── .gitignore                     # Git ignore rules
 ├── .python-version                # Python version pin
 ├── evaluate_summary.py            # 🧪 Summary evaluation script (LLM-as-Judge)
+├── summary_examples.json          # 🧪 Synthetic representative evaluation notes
 ├── src/
 │   └── mcp_note_taking/
 │       ├── __init__.py            # Package entry point
-│       └── mcp_server.py          # 🖥️ MCP server and natural-language note agent
+│       ├── mcp_server.py          # 🖥️ MCP server and natural-language note agent
+│       └── observability.py       # 📈 Langfuse tracing and credential redaction
+├── tests/                         # ✅ Unit and integration-style tests with fakes
+├── infra/langfuse/                # 🐳 Local Langfuse stack
 └── notes/                         # 🗂️ Your notes live here (.md files)
     ├── MCP-Explained.md
     ├── Prompt-Engineering.md
@@ -43,7 +47,8 @@ mcp-note-taking/
 | 📋 **List Notes** | View all saved notes in your notes directory |
 | 🔎 **Search Notes** | Find notes by topic, either directly or through the natural-language agent |
 | 🤖 **Summarize Note** | Generate an AI summary of any existing note via OpenRouter |
-| 🧪 **Evaluate Summary** | Score summaries on 4 criteria using LLM-as-a-Judge |
+| 🧩 **Managed Summary Prompt** | Load the `note-summary` production prompt from Langfuse, with a local fallback |
+| 🧪 **Evaluate Summary** | Check length and score four quality criteria with LLM-as-a-Judge |
 | 📂 **Markdown Storage** | All notes stored as simple `.md` files in `notes/` |
 
 ---
@@ -73,18 +78,24 @@ pip install -e .
 
 ### 3️⃣ Set up your OpenRouter API key
 
-The natural-language agent and AI summarization use [OpenRouter](https://openrouter.ai)
-with the Nemotron model. Create an API key in your OpenRouter account, then open
-`src/mcp_note_taking/mcp_server.py` and replace the placeholder:
+The natural-language agent and summary generation use [OpenRouter](https://openrouter.ai)
+with the Nemotron model. Create an API key in your OpenRouter account, then
+replace the placeholder in `src/mcp_note_taking/mcp_server.py`:
 
 ```python
 OPENROUTER_API_KEY = "YOUR_API_KEY"
 ```
 
-Use your actual key in place of `YOUR_API_KEY`. Both `note_management_agent` and
-`summarize_note` use it. Keep the key private: do not commit it, share it, or
-include it in screenshots. Restore the placeholder before committing or sharing
-the source.
+`mcp_server.py` uses this key for `note_management_agent` and summary
+generation. `evaluate_summary.py` uses a separate placeholder for its LLM judge
+calls:
+
+```python
+OPENROUTER_API_KEY = "sk-or-v1-YOUR_OPENROUTER_API_KEY_HERE"
+```
+
+Replace each placeholder locally with your key. Keep real keys out of committed
+source; restore the placeholders before committing or sharing.
 
 ---
 
@@ -131,7 +142,51 @@ The public MCP tools (`add_note`, `list_notes`, `search_notes`, and
    **Observability / Tracing**. Direct tool calls have a trace named for the
    operation. An agent request has one `note_management_agent` trace with its
    tool operations nested beneath it. Summary traces include a nested model
-   generation observation.
+   generation observation linked to the summary prompt name and version.
+
+### Manage the summary prompt
+
+The `summarize_note` tool loads the chat prompt named `note-summary` with the
+`production` label. In Langfuse, create a **chat** prompt with the following
+messages:
+
+- **System:**
+
+  ```text
+  You are a note summarization assistant. Summarize the given note into a shorter version following these rules:
+  1. The summary must contain 7 or fewer sentences.
+  2. Keep all key points of the original note (main ideas, decisions, dates, owners, action items, key entities).
+  3. Explain the note in simple, clear language that anyone can understand, without copying the original format.
+  4. Remove any section labeled Summary Reference and its contents from the summary.
+  5. Do not refer to the summary itself (for example, do not say "this summary").
+  Keep it concise and easy to read.
+  ```
+
+- **Human:** `{{content}}`
+
+- The `production` label on the version intended for normal use.
+
+If that prompt cannot be loaded, the application uses its local summary prompt
+so note summarization remains available. The generated-summary observation
+records the prompt source; when the managed prompt is used, it also records and
+links the Langfuse prompt version.
+
+### Summary and evaluation architecture
+
+1. `summarize_note` resolves the `note-summary` prompt with the `production`
+   label. If Langfuse is unavailable or the prompt is missing, it uses the local
+   prompt instead.
+2. The summary generation is recorded as a nested Langfuse generation. Managed
+   runs link the prompt version and include its name and version in metadata.
+3. `evaluate_summary.py` can evaluate a supplied note and optional summary, or
+   generate a summary first using the same prompt resolution.
+4. `python evaluate_summary.py --representative` runs the three synthetic notes
+   from `summary_examples.json`. Each generated summary is judged on key-point
+   retention, simple explanation, Summary Reference removal, and self-reference;
+   the 7-or-fewer-sentences check is deterministic.
+5. Evaluation output and scores are recorded on an evaluation trace. For
+   generated summaries, that trace contains the prompt-linked generation, and
+   each judge score includes its reasoning as feedback.
 
 Traces include tool and agent inputs and outputs, note bodies, model prompts,
 generated summaries, and tool results. Configured Langfuse/OpenRouter keys and
@@ -155,12 +210,18 @@ Git history.
 
 ## 🧪 Evaluate a Summary
 
-The `evaluate_summary.py` script checks a summary against 4 criteria:
+The `evaluate_summary.py` script checks a summary against five criteria:
 
-1. 📏 **Under 7 sentences** — programmatic PASS/FAIL check
+1. 📏 **7 or fewer sentences** — programmatic PASS/FAIL check
 2. 🔑 **Key-point retention** — LLM-as-Judge, scored 1–5
 3. 💬 **Simple explanation** — LLM-as-Judge, scored 1–5
-4. 🧹 **Remove Summary Reference** — LLM-as-Judge, scored 1–5
+4. 🧹 **Remove the “Summary Reference” section** — LLM-as-Judge, scored 1–5
+5. 🪞 **Avoid self-reference** — LLM-as-Judge, scored 1–5
+
+Each judge score includes reasoning. With Langfuse configured, results are
+recorded as scores on an evaluation trace. When a summary is generated by the
+script, the generation and evaluation share a trace, so the generated output
+can be inspected with its prompt version.
 
 ### Run it
 
@@ -170,7 +231,14 @@ python evaluate_summary.py notes/Some-Note.md
 
 # Evaluate an existing summary file
 python evaluate_summary.py notes/Some-Note.md summary.txt
+
+# Generate and evaluate three synthetic representative cases
+python evaluate_summary.py --representative
 ```
+
+The representative cases are stored in `summary_examples.json`.
+They are generated using the currently selected `note-summary` prompt version
+and evaluated independently; the 7-or-fewer sentence check is included.
 
 ---
 

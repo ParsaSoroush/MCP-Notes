@@ -25,6 +25,7 @@ def run_traced_operation(
     metadata: dict[str, Any] | None = None,
     as_type: str = "tool",
     model: str | None = None,
+    prompt: Any | None = None,
     trace_name: str | None = None,
     flush: bool = True,
     sensitive_values: tuple[str, ...] = (),
@@ -50,6 +51,8 @@ def run_traced_operation(
         kwargs["input"] = _redact_credentials(input, sensitive_values)
     if model is not None:
         kwargs["model"] = model
+    if prompt is not None:
+        kwargs["prompt"] = prompt
 
     try:
         with client.start_as_current_observation(**kwargs) as observation:

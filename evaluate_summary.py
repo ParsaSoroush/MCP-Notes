@@ -1,23 +1,22 @@
 #!/usr/bin/env python3
-"""Evaluate a note summary against the 4 quality criteria.
+"""Evaluate note summaries against the project's quality criteria.
 
 Usage:
     python evaluate_summary.py <note_file> [<summary_file>]
+    python evaluate_summary.py --representative
 
-If summary_file is omitted, a summary is generated via OpenRouter and then
-evaluated.
-
-Criteria:
-  1. Under 7 sentences        -> programmatic check (PASS/FAIL)
-  2. Key-point retention      -> LLM-as-Judge, scored 1-5
-  3. Simple explanation       -> LLM-as-Judge, scored 1-5
-  4. Remove Summary Reference -> LLM-as-Judge, scored 1-5
+If summary_file is omitted, the summary is generated with the application's
+Langfuse-managed summary prompt when available.
 """
 
+import argparse
+from contextlib import contextmanager
 import json
+import logging
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_openrouter import ChatOpenRouter
@@ -25,28 +24,30 @@ from langchain_openrouter import ChatOpenRouter
 OPENROUTER_API_KEY = "sk-or-v1-YOUR_OPENROUTER_API_KEY_HERE"
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 MODEL = "nvidia/nemotron-3.5-lightning:free"
+EXAMPLES_PATH = Path(__file__).parent / "summary_examples.json"
+logger = logging.getLogger(__name__)
 
 
 def count_sentences(text: str) -> int:
     """Count sentences by terminal punctuation (. ! ?)."""
     parts = re.split(r"[.!?]+(?:\s+|$)", text)
-    parts = [p.strip() for p in parts if p.strip()]
+    parts = [part.strip() for part in parts if part.strip()]
     return len(parts)
 
 
-def criterion_1_length(summary: str) -> dict:
-    """Criterion 1: summary must be under 7 sentences (programmatic)."""
-    n = count_sentences(summary)
+def criterion_1_length(summary: str) -> dict[str, Any]:
+    """Criterion 1: summary must contain 7 or fewer sentences."""
+    sentence_count = count_sentences(summary)
     return {
-        "criterion": "under_7_sentences",
-        "pass": n <= 7,
-        "sentence_count": n,
+        "criterion": "7_or_fewer_sentences",
+        "pass": sentence_count <= 7,
+        "sentence_count": sentence_count,
         "max_sentences": 7,
     }
 
 
-def llm_judge(original: str, summary: str, criterion: str, rubric: str) -> dict:
-    """Criteria 2, 3 & 4: LLM-as-Judge, scored 1-5 with reasoning."""
+def llm_judge(original: str, summary: str, criterion: str, rubric: str) -> dict[str, Any]:
+    """Score one quality criterion from 1–5 and return brief reasoning."""
     prompt = ChatPromptTemplate.from_messages(
         [
             (
@@ -85,8 +86,12 @@ def llm_judge(original: str, summary: str, criterion: str, rubric: str) -> dict:
     content = re.sub(r"^```json\s*", "", content)
     content = re.sub(r"\s*```$", "", content)
     try:
-        return json.loads(content)
-    except json.JSONDecodeError:
+        parsed = json.loads(content)
+        score = parsed.get("score")
+        if not isinstance(score, int) or not 1 <= score <= 5:
+            raise ValueError("Judge score must be an integer from 1 to 5")
+        return {"score": score, "reasoning": str(parsed.get("reasoning", ""))}
+    except (json.JSONDecodeError, AttributeError, ValueError):
         match = re.search(r"\b([1-5])\b", content)
         score = int(match.group(1)) if match else None
         return {"score": score, "reasoning": content}
@@ -114,8 +119,19 @@ CRITERION_4_RUBRIC = """Rate how well the summary removes the Summary Reference 
 4 = Mostly removed, only small traces remain
 5 = Summary Reference section is completely removed"""
 
+CRITERION_5_RUBRIC = """Rate whether the summary avoids referring to itself as a summary.
+Penalize phrases such as "this summary", "the summary above", or commentary about
+what the summary includes. This criterion is separate from removing a
+"Summary Reference" section from the source note.
+1 = Repeated or prominent self-references
+2 = Several self-references
+3 = One clear self-reference or indirect meta-commentary
+4 = No direct self-reference, with only a minor ambiguous phrase
+5 = No self-reference or meta-commentary about the summary"""
 
-def evaluate(original: str, summary: str) -> dict:
+
+def evaluate(original: str, summary: str) -> dict[str, Any]:
+    """Evaluate the summary with one deterministic and four judge criteria."""
     return {
         "criterion_1_length": criterion_1_length(summary),
         "criterion_2_key_points": llm_judge(
@@ -127,72 +143,214 @@ def evaluate(original: str, summary: str) -> dict:
         "criterion_4_summary_reference": llm_judge(
             original, summary, "remove_summary_reference", CRITERION_4_RUBRIC
         ),
+        "criterion_5_no_self_reference": llm_judge(
+            original, summary, "avoid_summary_self_reference", CRITERION_5_RUBRIC
+        ),
     }
 
 
 def generate_summary(content: str) -> str:
-    """Generate a summary via OpenRouter using the 3 criteria in the prompt."""
-    system = (
-        "You are a note summarization assistant. Summarize the given note into a shorter version "
-        "following these rules:\n"
-        "1. The summary must be under 7 sentences.\n"
-        "2. Keep all key points of the original note (main ideas, decisions, dates, owners, action items, key entities).\n"
-        "3. Explain the note in simple, clear language — a straightforward explanation in under 7 sentences that anyone can understand.\n"
-        "4. Make sure to remove the Summary Reference from the Summarized text.\n"
-    )
-    prompt = ChatPromptTemplate.from_messages(
-        [("system", system), ("human", "{content}")]
-    )
-    chain = prompt | ChatOpenRouter(
-        model=MODEL,
-        api_key=OPENROUTER_API_KEY,
-        base_url=OPENROUTER_URL.removesuffix("/chat/completions"),
-        timeout=60_000,
-        max_retries=0,
-    )
-    response = chain.invoke({"content": content})
-    return response.content
+    """Generate a summary using the application's managed prompt when available."""
+    from mcp_note_taking.mcp_server import _generate_summary
+
+    return _generate_summary(content)
 
 
-def print_result(result: dict) -> None:
+def _langfuse_client() -> Any | None:
+    from mcp_note_taking.mcp_server import LANGFUSE_CLIENT
+
+    return LANGFUSE_CLIENT
+
+
+@contextmanager
+def _optional_evaluation_observation(
+    client: Any | None, *, original: str, case_id: str | None
+):
+    """Open an evaluation observation when tracing is available, without blocking evaluation."""
+    if client is None:
+        yield None
+        return
+
+    try:
+        context = client.start_as_current_observation(
+            name="summary_evaluation",
+            as_type="evaluator",
+            input={"original": original},
+            metadata={
+                "operation": "summary_evaluation",
+                **({"case_id": case_id} if case_id else {}),
+            },
+        )
+        observation = context.__enter__()
+    except Exception:
+        logger.exception("Could not start Langfuse summary evaluation observation")
+        yield None
+        return
+
+    try:
+        yield observation
+    except BaseException:
+        try:
+            context.__exit__(*sys.exc_info())
+        except Exception:
+            logger.exception("Could not close Langfuse summary evaluation observation")
+        raise
+    else:
+        try:
+            context.__exit__(None, None, None)
+        except Exception:
+            logger.exception("Could not close Langfuse summary evaluation observation")
+
+
+def _record_scores(client: Any, result: dict[str, Any], case_id: str | None) -> None:
+    """Attach criterion scores and judge reasoning to the current Langfuse trace."""
+    try:
+        trace_id = client.get_current_trace_id()
+    except Exception:
+        logger.exception("Could not get the current Langfuse trace ID")
+        return
+    if not trace_id:
+        return
+
+    for key, criterion in result.items():
+        if key == "criterion_1_length":
+            value = criterion["pass"]
+            data_type = "BOOLEAN"
+            comment = (
+                f'{criterion["sentence_count"]} sentences; '
+                f'maximum is {criterion["max_sentences"]}.'
+            )
+        else:
+            value = criterion.get("score")
+            if value is None:
+                continue
+            data_type = "NUMERIC"
+            comment = criterion.get("reasoning", "")
+
+        try:
+            client.create_score(
+                name=key,
+                value=value,
+                data_type=data_type,
+                trace_id=trace_id,
+                comment=comment,
+                metadata={"case_id": case_id} if case_id else None,
+            )
+        except Exception:
+            logger.exception("Could not record Langfuse score %s", key)
+
+
+def run_evaluation(
+    original: str,
+    summary: str | None = None,
+    *,
+    case_id: str | None = None,
+) -> tuple[str, dict[str, Any]]:
+    """Generate if needed, evaluate, and record results to Langfuse when available."""
+    client = _langfuse_client()
+    generated = summary is None
+    with _optional_evaluation_observation(
+        client,
+        original=original,
+        case_id=case_id,
+    ) as observation:
+        if summary is None:
+            summary = generate_summary(original)
+        result = evaluate(original, summary)
+        if observation is not None:
+            try:
+                observation.update(
+                    output={
+                        "summary": summary,
+                        "evaluation": result,
+                    }
+                )
+            except Exception:
+                logger.exception("Could not update Langfuse summary evaluation")
+            _record_scores(client, result, case_id)
+
+    if client is not None:
+        try:
+            client.flush()
+        except Exception:
+            logger.exception("Could not flush Langfuse summary evaluation")
+
+    if generated and observation is None:
+        logger.debug("Summary was generated without an evaluation trace")
+    return summary, result
+
+
+def print_result(result: dict[str, Any]) -> None:
     c1 = result["criterion_1_length"]
     status = "PASS" if c1["pass"] else "FAIL"
     print("=== Summary Evaluation ===\n")
     print(
-        f"Criterion 1 (Under 7 sentences): {status}  "
-        f"[{c1['sentence_count']} sentences / max {c1['max_sentences']}]"
+        f"Criterion 1 (7 or fewer sentences): {status}  "
+        f'[{c1["sentence_count"]} sentences / max {c1["max_sentences"]}]'
     )
-    c2 = result["criterion_2_key_points"]
-    print(
-        f"Criterion 2 (Key points): {c2['score']}/5  — {c2.get('reasoning', '')}"
+    labels = (
+        ("criterion_2_key_points", "Criterion 2 (Key points)"),
+        ("criterion_3_simplicity", "Criterion 3 (Simple explanation)"),
+        ("criterion_4_summary_reference", "Criterion 4 (Remove Summary Reference)"),
+        ("criterion_5_no_self_reference", "Criterion 5 (Avoid summary self-reference)"),
     )
-    c3 = result["criterion_3_simplicity"]
-    print(
-        f"Criterion 3 (Simple explanation): {c3['score']}/5  — {c3.get('reasoning', '')}"
-    )
-    c4 = result["criterion_4_summary_reference"]
-    print(
-        f"Criterion 4 (Remove Summary Reference): {c4['score']}/5  — {c4.get('reasoning', '')}"
-    )
+    for key, label in labels:
+        criterion = result[key]
+        print(
+            f'{label}: {criterion.get("score")}/5  — '
+            f'{criterion.get("reasoning", "")}'
+        )
+
+
+def _run_representative_examples() -> None:
+    examples = json.loads(EXAMPLES_PATH.read_text(encoding="utf-8"))
+    for example in examples:
+        print(f'=== Representative case: {example["id"]} ===')
+        summary, result = run_evaluation(
+            example["note"],
+            case_id=example["id"],
+        )
+        print(f"\n--- Generated Summary ---\n{summary}\n")
+        print_result(result)
+        print()
 
 
 def main() -> None:
-    if len(sys.argv) < 2:
-        print("Usage: python evaluate_summary.py <note_file> [<summary_file>]")
-        sys.exit(1)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("note_file", nargs="?", help="Markdown file containing the note")
+    parser.add_argument(
+        "summary_file",
+        nargs="?",
+        help="Optional text file containing an existing summary",
+    )
+    parser.add_argument(
+        "--representative",
+        action="store_true",
+        help="Generate and evaluate the synthetic representative cases",
+    )
+    args = parser.parse_args()
 
-    note_path = Path(sys.argv[1])
+    if args.representative:
+        if args.note_file or args.summary_file:
+            parser.error("--representative cannot be combined with note_file or summary_file")
+        _run_representative_examples()
+        return
+    if not args.note_file:
+        parser.error("note_file is required unless --representative is used")
+
+    note_path = Path(args.note_file)
     original = note_path.read_text(encoding="utf-8")
+    summary = (
+        Path(args.summary_file).read_text(encoding="utf-8")
+        if args.summary_file
+        else None
+    )
 
-    if len(sys.argv) >= 3:
-        summary_path = Path(sys.argv[2])
-        summary = summary_path.read_text(encoding="utf-8")
-    else:
+    if summary is None:
         print(f"Generating summary for {note_path} ...\n")
-        summary = generate_summary(original)
+    summary, result = run_evaluation(original, summary)
+    if args.summary_file is None:
         print(f"--- Generated Summary ---\n{summary}\n-------------------------\n")
-
-    result = evaluate(original, summary)
     print_result(result)
 
 

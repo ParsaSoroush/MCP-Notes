@@ -21,6 +21,18 @@ class FakeObservation:
         self.updates.append(kwargs)
 
 
+class FakeLangfusePrompt:
+    name = "note-summary"
+    version = 1
+
+    @staticmethod
+    def get_langchain_prompt():
+        return [
+            ("system", "Synthetic managed summary prompt: {content}"),
+            ("human", "{content}"),
+        ]
+
+
 class FakeLangfuseClient:
     def __init__(self) -> None:
         self.observations: list[FakeObservation] = []
@@ -39,6 +51,10 @@ class FakeLangfuseClient:
 
     def flush(self) -> None:
         self.flush_count += 1
+
+    def get_prompt(self, name: str, *, label: str, type: str):
+        self.asserted_prompt_lookup = (name, label, type)
+        return FakeLangfusePrompt()
 
 
 class NoteManagementTests(unittest.TestCase):
@@ -239,6 +255,20 @@ class NoteManagementTests(unittest.TestCase):
         self.assertEqual(observation.details["name"], "summarize_note_model")
         self.assertEqual(observation.details["as_type"], "generation")
         self.assertEqual(observation.details["model"], mcp_server.MODEL)
+        self.assertEqual(
+            observation.details["metadata"],
+            {
+                "operation": "summarize_note",
+                "prompt_name": "note-summary",
+                "prompt_version": 1,
+                "prompt_source": "langfuse",
+            },
+        )
+        self.assertIsInstance(observation.details["prompt"], FakeLangfusePrompt)
+        self.assertEqual(
+            client.asserted_prompt_lookup,
+            ("note-summary", "production", "chat"),
+        )
         trace_payload = self.trace_payload(client)
         self.assertIn("UNIQUE_SYNTHETIC_SUMMARY_INPUT_MARKER", trace_payload)
         self.assertIn("UNIQUE_SYNTHETIC_SUMMARY_OUTPUT", trace_payload)
@@ -246,6 +276,36 @@ class NoteManagementTests(unittest.TestCase):
         self.assertNotIn(openrouter_key, trace_payload)
         self.assertIn("[REDACTED_CREDENTIAL]", trace_payload)
         self.assertEqual(client.flush_count, 0)
+
+    def test_summary_prompt_uses_local_fallback_without_langfuse(self) -> None:
+        with patch.object(mcp_server, "LANGFUSE_CLIENT", None):
+            prompt, linked_prompt, metadata = mcp_server._resolve_summary_prompt()
+
+        self.assertIs(prompt, mcp_server.SUMMARY_PROMPT)
+        self.assertIsNone(linked_prompt)
+        self.assertEqual(
+            metadata,
+            {
+                "prompt_name": "note-summary",
+                "prompt_source": "local_fallback",
+            },
+        )
+
+    def test_summary_prompt_uses_local_fallback_when_langfuse_lookup_fails(self) -> None:
+        client = FakeLangfuseClient()
+        with (
+            patch.object(mcp_server, "LANGFUSE_CLIENT", client),
+            patch.object(
+                client,
+                "get_prompt",
+                side_effect=RuntimeError("synthetic prompt lookup failure"),
+            ),
+        ):
+            prompt, linked_prompt, metadata = mcp_server._resolve_summary_prompt()
+
+        self.assertIs(prompt, mcp_server.SUMMARY_PROMPT)
+        self.assertIsNone(linked_prompt)
+        self.assertEqual(metadata["prompt_source"], "local_fallback")
 
     def test_agent_trace_captures_request_and_tool_data_without_credentials(self) -> None:
         client = FakeLangfuseClient()
