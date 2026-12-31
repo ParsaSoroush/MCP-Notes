@@ -23,6 +23,7 @@ mcp-note-taking/
 ├── .python-version                # Python version pin
 ├── evaluate_summary.py            # 🧪 Summary evaluation script (LLM-as-Judge)
 ├── summary_examples.json          # 🧪 Synthetic representative evaluation notes
+├── run_summary_prompt_experiment.py # 🧪 Paired Langfuse prompt experiment
 ├── src/
 │   └── mcp_note_taking/
 │       ├── __init__.py            # Package entry point
@@ -180,13 +181,45 @@ links the Langfuse prompt version.
    runs link the prompt version and include its name and version in metadata.
 3. `evaluate_summary.py` can evaluate a supplied note and optional summary, or
    generate a summary first using the same prompt resolution.
-4. `python evaluate_summary.py --representative` runs the three synthetic notes
+4. `python evaluate_summary.py --representative` runs the synthetic notes
    from `summary_examples.json`. Each generated summary is judged on key-point
    retention, simple explanation, Summary Reference removal, and self-reference;
    the 7-or-fewer-sentences check is deterministic.
 5. Evaluation output and scores are recorded on an evaluation trace. For
    generated summaries, that trace contains the prompt-linked generation, and
    each judge score includes its reasoning as feedback.
+
+### Compare current and previous summary prompts
+
+The small paired experiment uses the fixed synthetic cases in
+`summary_examples.json` and the existing criteria in `evaluate_summary.py`. It
+uses the local Langfuse project configured for the MCP server and the already
+installed Langfuse SDK; it does not add a dependency or change the MCP workflow.
+
+The runner synchronizes the current local prompt to the Langfuse chat prompt
+`note-summary` with the `production` label if its content is missing or differs.
+It then publishes the prompt from commit `85d773d` with the non-production
+`comparison` label. This deliberately updates the local Langfuse prompt
+configuration when needed; it never assigns the historical prompt to
+`production`.
+
+```bash
+# Sync prompt labels and the fixed dataset without model calls
+uv run python run_summary_prompt_experiment.py --prepare-only
+
+# Run both prompt versions on every dataset item and write a per-case report
+uv run python run_summary_prompt_experiment.py
+```
+
+The Langfuse dataset is named `note-summary-prompt-eval-v1`. Each case is run
+once with each prompt in the same experiment, using the same model configuration.
+The runner processes two cases concurrently and records the existing five
+criteria, generation traces, and prompt versions. The report is written to
+`summary-prompt-experiment-results.md`; review its case-by-case scores and
+summaries, then fill in the prompt choice, rationale, and workflow-expectations
+review. The project does not define a numeric pass threshold for the four
+1–5 judge scores, so do not treat an average score alone as a pass/fail decision.
+The experiment does not promote a prompt or act as a deployment gate.
 
 Traces include tool and agent inputs and outputs, note bodies, model prompts,
 generated summaries, and tool results. Configured Langfuse/OpenRouter keys and
@@ -232,7 +265,7 @@ python evaluate_summary.py notes/Some-Note.md
 # Evaluate an existing summary file
 python evaluate_summary.py notes/Some-Note.md summary.txt
 
-# Generate and evaluate three synthetic representative cases
+# Generate and evaluate the synthetic representative cases
 python evaluate_summary.py --representative
 ```
 
@@ -303,6 +336,12 @@ generation, and does not contact OpenRouter or Langfuse. Its preloaded fixture
 is also synthetic and isolated. Its purpose is to smoke-test MCP tool exposure
 and request/response handling; the automated `unittest` suite checks agent tool
 execution and middleware behavior.
+
+For a live MCP-facing trace, connect MCP Inspector to the actual server (not the
+test-only adapter), call `summarize_note` on a temporary synthetic note, and
+inspect the resulting trace under **Observability / Tracing** in Langfuse. Remove
+only the temporary fixture created for that manual run afterward. The trace
+should link the generation to `note-summary` with the `production` label/version.
 
 ---
 

@@ -1,14 +1,27 @@
 [
   {
     "id": "decisions-and-actions",
+    "challenge": "decision, action owners, deadlines, and a conflicting Summary Reference",
     "note": "# Synthetic Planning Sync\n\nThe team decided to ship the offline export on March 12. Maya owns the export button, and Leo will update the release checklist by March 8. The team will review the rollout at the next planning meeting.\n\n## Summary Reference\n\nThe previous summary said the release was planned for March 10 and assigned the button to Leo."
   },
   {
     "id": "dates-and-owners",
+    "challenge": "onboarding dates, owner, and first-week goal",
     "note": "# Synthetic Onboarding\n\nRina starts on April 6 and will join the platform team. Omar is her onboarding buddy. The access request is due April 2, and the first-week goal is to run the test suite and document any setup issues."
   },
   {
     "id": "simple-explanation",
+    "challenge": "technical concept explained simply while retaining its behavior",
     "note": "# Synthetic Cache Note\n\nThe service stores frequently requested records in a short-lived cache to reduce database reads. Cached entries expire after 15 minutes. If a record changes, the update process clears its cached copy so the next request reads fresh data."
+  },
+  {
+    "id": "incident-actions",
+    "challenge": "incident timeline, mitigation, and follow-up action owners",
+    "note": "# Synthetic Search Incident\n\nAt 09:10, search requests began timing out after a configuration change increased the worker pool size. Priya rolled back the change at 09:32, and error rates returned to normal by 09:40. No customer data was lost. Chen will add a load test by Friday, and Priya will document the rollback steps before the next release."
+  },
+  {
+    "id": "dense-project-update",
+    "challenge": "dense project update with several dates, owners, and a short-summary constraint",
+    "note": "# Synthetic Project Update\n\nThe import preview is ready for internal review on May 5. Alex owns the preview screen, and Nia will verify keyboard navigation by May 3. The data migration is delayed because two test fixtures have inconsistent timestamps; Omar will normalize them by May 2. The team agreed not to change the public API during this work. A follow-up review is scheduled for May 6, when the team will decide whether the preview is ready for a limited pilot."
   }
 ]
